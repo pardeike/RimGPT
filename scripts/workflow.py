@@ -15,7 +15,10 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from rimworld_deploy_guard import DeployError, deployment_lock, ensure_stopped, validate_mod_directory, validate_runtime_root
+
 ROOT = Path(__file__).resolve().parents[1]
+PROJECT = ROOT / "Source/RimGPT.csproj"
 FROZEN = ("1.6", "Older", "Defs", "Textures")
 ACTIVE_DLLS = ("RimGPT.dll", "CrossPromotion.dll", "Newtonsoft.Json.dll")
 
@@ -134,29 +137,15 @@ def stage(manifest, source):
     return destination
 
 
-def ensure_stopped():
-    result = subprocess.run(["ps", "-A", "-o", "comm="], check=True, capture_output=True, text=True)
-    for command in result.stdout.splitlines():
-        name = Path(command.strip()).name.lower()
-        if name in ("rimworld", "rimworldlinux", "rimworldlinux.x86_64", "rimworldwin64.exe"):
-            raise ValueError("RimWorld is running. Installation requires a stopped game.")
-
-
 def validate_mods_root(value):
-    mods = Path(os.path.abspath(os.path.expanduser(value)))
-    physical = mods.resolve(strict=True)
-    parent = mods.parent
-    if parent.suffix.casefold() == ".app":
-        outer = parent.parent / "Mods"
-        if outer.is_dir() and outer.resolve(strict=True) == physical:
-            raise ValueError(f"Use the outer RimWorld 1.7 Mods path: {outer}")
+    paths = validate_mod_directory(Path(value), "RimGPT", "RimGPT")
+    validate_runtime_root(paths, PROJECT)
+    parent = paths.logical_mods.parent
     markers = (parent / "RimWorld.app/Contents/MacOS/Assembly-CSharp.dll",
                parent / "Contents/MacOS/Assembly-CSharp.dll", parent / "Assembly-CSharp.dll")
-    if mods.name != "Mods" or physical.name != "Mods" or not mods.is_dir() or not any(p.is_file() for p in markers):
-        raise ValueError(f"RIMWORLD_MOD_DIR must name a RimWorld 1.7 Mods directory: {mods}")
-    if (mods / "RimGPT").is_symlink():
-        raise ValueError("Refusing to replace a symlink at Mods/RimGPT")
-    return mods
+    if not any(marker.is_file() for marker in markers):
+        raise ValueError(f"RIMWORLD_MOD_DIR must name a RimWorld 1.7 Mods directory: {paths.logical_mods}")
+    return paths
 
 
 def verify_installed_legacy(destination, expected):
@@ -247,7 +236,7 @@ def run_command(command):
 
 
 def run_build(arguments):
-    run_command(["dotnet", "build", str(ROOT / "Source/RimGPT.csproj"), "-v:q", "-clp:ErrorsOnly", *arguments])
+    run_command(["dotnet", "build", str(PROJECT), "-v:q", "-clp:ErrorsOnly", *arguments])
 
 
 def main(arguments):
@@ -266,10 +255,10 @@ def main(arguments):
         manifest = json.loads((ROOT / "scripts/published-baseline.json").read_text())
         verify_repository(manifest)
         source = baseline(manifest)
-        mods = validate_mods_root(os.environ["RIMWORLD_MOD_DIR"]) if os.environ.get("RIMWORLD_MOD_DIR") else None
-        if mods:
+        paths = validate_mods_root(os.environ["RIMWORLD_MOD_DIR"]) if os.environ.get("RIMWORLD_MOD_DIR") else None
+        if paths:
             ensure_stopped()
-            verify_installed_legacy(mods / "RimGPT", manifest["files"])
+            verify_installed_legacy(paths.main_destination, manifest["files"])
         print("Step: build RimWorld 1.7", flush=True)
         run_build(["-c", configuration])
         verify_repository(manifest)
@@ -277,9 +266,10 @@ def main(arguments):
         run_command([sys.executable, str(ROOT / "scripts/test_workflow.py")])
         print("Step: stage published baseline and create ZIP", flush=True)
         package = stage(manifest, source)
-        if mods:
+        if paths:
             print("Step: install and verify", flush=True)
-            install(package, mods)
+            with deployment_lock(paths, "RimGPT"):
+                install(package, paths.logical_mods)
         verify_repository(manifest)
     finally:
         shutil.rmtree(lock)
@@ -289,6 +279,6 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         main(sys.argv[1:])
-    except (OSError, ValueError, subprocess.SubprocessError, struct.error) as error:
+    except (DeployError, OSError, ValueError, subprocess.SubprocessError, struct.error) as error:
         print(f"Failed: {error}", file=sys.stderr)
         sys.exit(1)

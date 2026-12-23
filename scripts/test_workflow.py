@@ -162,12 +162,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(lock.exists())
 
     def test_install_root_and_symlink_are_rejected(self):
-        with self.assertRaisesRegex(ValueError, "Mods directory"):
+        with self.assertRaisesRegex(workflow.DeployError, "named Mods"):
             workflow.validate_mods_root(str(self.root))
         mods = self.mods()
-        self.assertEqual(workflow.validate_mods_root(str(mods)), mods)
+        self.assertEqual(workflow.validate_mods_root(str(mods)).logical_mods, mods)
         (mods / "RimGPT").symlink_to(self.source, target_is_directory=True)
-        with self.assertRaisesRegex(ValueError, "symlink"):
+        with self.assertRaisesRegex(workflow.DeployError, "symlink"):
             workflow.validate_mods_root(str(mods))
 
     def mac_mods_alias(self):
@@ -182,19 +182,19 @@ class WorkflowTests(unittest.TestCase):
     def test_outer_17_mods_symlink_keeps_logical_path(self):
         outer, legacy = self.mac_mods_alias()
         self.assertEqual(outer.resolve(), legacy.resolve())
-        self.assertEqual(workflow.validate_mods_root(str(outer)), outer)
+        self.assertEqual(workflow.validate_mods_root(str(outer)).logical_mods, outer)
 
     def test_legacy_app_alias_is_rejected_even_with_runtime_marker(self):
         outer, legacy = self.mac_mods_alias()
         self.write(legacy.parent / "Contents/MacOS/Assembly-CSharp.dll", b"alias marker, never executed")
-        with self.assertRaisesRegex(ValueError, "outer.*1.7"):
+        with self.assertRaisesRegex(workflow.DeployError, "set RIMWORLD_MOD_DIR="):
             workflow.validate_mods_root(str(legacy))
 
     def test_running_game_refuses_installation_without_changes(self):
         package = self.stage()
         mods = self.mods()
-        with patch.object(workflow.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/fake/RimWorld\n")):
-            with self.assertRaisesRegex(ValueError, "running"):
+        with patch.object(workflow.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "123 /fake/RimWorld\n")):
+            with self.assertRaisesRegex(workflow.DeployError, "running"):
                 workflow.install(package, mods)
         self.assertEqual(list(mods.iterdir()), [])
 
@@ -215,7 +215,7 @@ class WorkflowTests(unittest.TestCase):
     def test_existing_install_preserves_legacy_inodes_and_mtimes(self):
         package = self.stage()
         outer, _ = self.mac_mods_alias()
-        mods = workflow.validate_mods_root(str(outer))
+        mods = workflow.validate_mods_root(str(outer)).logical_mods
         destination = mods / "RimGPT"
         shutil.copytree(package, destination)
         self.write(destination / "1.7/Assemblies/RimGPT.dll", b"previous 1.7")
@@ -289,6 +289,7 @@ class WorkflowTests(unittest.TestCase):
     def test_cancellation_stops_owned_child_and_releases_lock(self):
         script = self.root / "scripts/workflow.py"
         shutil.copy2(self.original_root / "scripts/workflow.py", script)
+        shutil.copy2(self.original_root / "scripts/rimworld_deploy_guard.py", script.parent)
         executable = self.root / "fake-bin/dotnet"
         pid_file = self.root / "child.pid"
         self.write(executable, (f"#!{sys.executable}\nimport os,time\nfrom pathlib import Path\nPath({str(pid_file)!r}).write_text(str(os.getpid()))\ntime.sleep(30)\n").encode())

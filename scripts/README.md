@@ -4,7 +4,7 @@
 Every normal build syncs both About metadata versions from that owner before packaging.
 Packaging rejects metadata that differs from the version owner.
 
-Run `env -u RIMWORLD_MOD_DIR ./scripts/build-quiet.sh -c Release`.
+Run `env -u RIMWORLD_MOD_DIR ./scripts/build-quiet.sh`. The default configuration is Release.
 The command builds RimWorld 1.7, stages the complete mod and creates a verified ZIP.
 The command also checks package provenance, installation rollback and build cancellation in disposable directories.
 Each run keeps its own full log under `.builds/`.
@@ -14,6 +14,8 @@ The staged mod is `.builds/package/RimGPT`. The ZIP is `.builds/RimGPT.zip`.
 Set `RIMWORLD_MOD_DIR` to the game's 1.7 Mods directory when installation is authorized.
 On macOS, use the outer `RimWorld/Mods` path, even when it is a symlink into `RimWorldMac.app`.
 The legacy `.app/Mods` alias is rejected.
+`scripts/rimworld_deploy_guard.py` is the deploy guard that the mods share. Its source is the steam-mods template.
+It validates the path, holds a global lock and refuses a running game.
 The same command then installs the staged package and ZIP and verifies their contents.
 Installation requires a stopped game. The command never starts or stops RimWorld.
 For an existing installation, every frozen file must match the published staged baseline.
