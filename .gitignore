@@ -243,5 +243,12 @@ ModelManifest.xml
 
 # macOS
 .DS_Store
-/.builds/
+._*
+
+# Python
 __pycache__/
+
+# Local build and tool output
+.build/
+.runs/
+dist/
